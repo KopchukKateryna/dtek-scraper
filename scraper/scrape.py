@@ -53,6 +53,13 @@ async def _browser_client(show_browser: bool, site: str = SITE, reuse: bool = Fa
     else:
         cookies, csrf = await get_cleared_cookies(schedule_url, show_browser=show_browser)
         _COOKIES[site] = (cookies, csrf)
+    # браузер іноді повертає cookie з назвою на кшталт «Domain» — aiohttp такі не приймає
+    reserved = {"expires", "path", "comment", "domain", "max-age", "secure",
+                "httponly", "version", "samesite", "partitioned"}
+    skipped = [k for k in cookies if k.lower() in reserved]
+    if skipped:
+        print(f"[browser] пропущено cookie зі службовими назвами: {skipped}", file=sys.stderr)
+    cookies = {k: v for k, v in cookies.items() if k.lower() not in reserved}
     session = aiohttp.ClientSession(
         cookies=cookies,
         headers={"Accept-Language": "uk,en;q=0.9", "Origin": base_url},
