@@ -1,3 +1,2 @@
 dtek-blackout-client[browser]>=0.1.12
 playwright
-curl_cffi

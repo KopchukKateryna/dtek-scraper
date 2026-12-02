@@ -42,8 +42,9 @@ _PLAIN_OK = {}  # site -> чи спрацював звичайний запит 
 
 
 async def _browser_client(show_browser: bool, site: str = SITE, reuse: bool = False):
-    from curl_cffi.requests import AsyncSession
-    from dtek_client.browser_auth import get_cleared_cookies
+    # dtek-blackout-client 0.2+ працює лише з aiohttp-сесією (curl_cffi більше не підходить)
+    import aiohttp
+    from dtek_client.browser_auth import DEFAULT_BROWSER_USER_AGENT, get_cleared_cookies
 
     base_url = f"https://www.dtek-{site}.com.ua"
     schedule_url = f"{base_url}/ua/shutdowns"
@@ -52,25 +53,31 @@ async def _browser_client(show_browser: bool, site: str = SITE, reuse: bool = Fa
     else:
         cookies, csrf = await get_cleared_cookies(schedule_url, show_browser=show_browser)
         _COOKIES[site] = (cookies, csrf)
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Accept": "application/json, text/javascript, */*; q=0.01",
-        "Accept-Language": "uk,en;q=0.9",
-        "Origin": base_url,
-        "Referer": schedule_url,
-        "X-Requested-With": "XMLHttpRequest",
-        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-    }
-    if csrf:
-        headers["X-CSRF-Token"] = csrf
-    session = AsyncSession(timeout=15.0, headers=headers, cookies=cookies, impersonate="chrome120")
-    return DtekClient(site, ajax_url=f"{base_url}/ua/ajax", session=session)
+    session = aiohttp.ClientSession(
+        cookies=cookies,
+        headers={"Accept-Language": "uk,en;q=0.9", "Origin": base_url},
+        timeout=aiohttp.ClientTimeout(total=15.0),
+    )
+    # той самий User-Agent, що й у браузера, — інакше захист ДТЕК не прийме його cookies
+    return DtekClient(
+        site,
+        ajax_url=f"{base_url}/ua/ajax",
+        session=session,
+        user_agent=DEFAULT_BROWSER_USER_AGENT,
+        csrf_token=csrf or None,
+    )
 
 
 async def _fetch_with(client, city=CITY, street=STREET, house=HOUSE):
     """Один запит getHomeNum: графік на сьогодні/завтра + поточне відключення будинку."""
-    async with client as c:
-        resp = await c.get_home_num(city, street)
+    try:
+        async with client as c:
+            resp = await c.get_home_num(city, street)
+    finally:
+        # підставлену (браузерну) сесію бібліотека сама не закриває
+        sess = getattr(client, "_session", None)
+        if sess is not None and not getattr(sess, "closed", True):
+            await sess.close()
     entry = resp.houses.get(house)
     today = tomorrow = None
     if entry is not None and entry.primary_group and resp.fact is not None:
