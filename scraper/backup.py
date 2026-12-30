@@ -79,7 +79,7 @@ def parse_day(page, day, groups):
 
 
 def fetch_backup(groups, now=None, get=_get):
-    """-> {day, groups: {черга: [[від, до, 'off']]}, updated, emergency} або None."""
+    """-> {day, groups: {черга: [[від, до, 'off']]}, updated, emergency, at (коли перевірили)} або None."""
     day = (now or datetime.now(TZ)).date()
     main, news, updated, emergency = {}, {}, None, False
     try:
@@ -94,4 +94,5 @@ def fetch_backup(groups, now=None, get=_get):
     got = {**news, **main}
     if not got and not emergency:
         return None
-    return {"day": day.isoformat(), "groups": got, "updated": updated, "emergency": emergency}
+    return {"day": day.isoformat(), "groups": got, "updated": updated, "emergency": emergency,
+            "at": datetime.now(TZ).isoformat()}
