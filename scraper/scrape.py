@@ -22,10 +22,13 @@ from zoneinfo import ZoneInfo
 from dtek_client import DtekClient
 from dtek_client.exceptions import DtekClientError
 
+from backup import fetch_backup
+
 SITE = os.getenv("DTEK_SITE", "krem")
 CITY = os.environ["CITY"]
 STREET = os.environ["STREET"]
 HOUSE = os.environ["HOUSE"]
+GROUP = os.getenv("GROUP", "6.2")  # наша черга — для запасного джерела
 WORKER_URL = os.environ["WORKER_URL"].rstrip("/")
 INGEST_TOKEN = os.environ["INGEST_TOKEN"]
 
@@ -353,9 +356,13 @@ async def main() -> None:
     try:
         today_slots, tomorrow_slots, entry = await fetch_raw()
         if not today_slots:
-            raise DtekClientError("Графік для цієї адреси не знайдено (перевірте CITY/STREET/HOUSE)")
-        payload = build_payload(today_slots, tomorrow_slots, entry)
-        print("Графік отримано, днів:", len(payload["days"]), "| поточне відключення:", json.dumps(payload["outage"], ensure_ascii=False))
+            # сайт відповів, але графіка на сьогодні немає: це не помилка, аварію й час відновлення передаємо
+            payload = {"ok": True, "days": {}, "none": True}
+            if entry is not None:
+                payload["outage"] = to_outage(entry)
+        else:
+            payload = build_payload(today_slots, tomorrow_slots, entry)
+        print("Графік отримано, днів:", len(payload["days"]), "| поточне відключення:", json.dumps(payload.get("outage"), ensure_ascii=False))
     except Exception as e:  # noqa: BLE001
         payload = {"ok": False, "error": f"{type(e).__name__}: {e}"}
         print("Помилка:", payload["error"], file=sys.stderr)
@@ -366,9 +373,16 @@ async def main() -> None:
             print("Оголошення ДТЕК:", json.dumps(payload["notice"], ensure_ascii=False)[:400])
         except Exception as e:  # noqa: BLE001
             print("Оголошення ДТЕК не прочитано:", type(e).__name__, e, file=sys.stderr)
+    if not payload.get("days"):
+        # графіка від ДТЕК немає — дивимося запасне джерело (лише сьогодні)
+        try:
+            payload["backup"] = await asyncio.to_thread(fetch_backup, [GROUP])
+            print("Київщина Інфо:", json.dumps(payload["backup"], ensure_ascii=False))
+        except Exception as e:  # noqa: BLE001
+            print("Київщина Інфо не прочитано:", type(e).__name__, e, file=sys.stderr)
     try:
         post(payload)
-        if payload.get("ok"):
+        if payload.get("days"):
             sent["наша"] = signature(payload)
     except Exception as e:  # noqa: BLE001
         print("Не вдалося надіслати:", type(e).__name__, e, file=sys.stderr)
