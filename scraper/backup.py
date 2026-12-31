@@ -1,98 +1,78 @@
-"""Запасне джерело графіка — kyivshchyna.info. Лише на СЬОГОДНІ і лише коли від ДТЕК графіка немає.
+"""Резервний графік — відкритий проєкт outage-data-ua (GitHub). Лише на СЬОГОДНІ і лише коли від ДТЕК графіка немає.
 
 Графік на завтра звідти свідомо не беремо: до публікації ДТЕК його не показуємо.
+Дані неофіційні: сторінка показує їх із позначкою «резервний графік».
 """
-import html as html_lib
-import re
+import json
 import sys
 import urllib.request
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Europe/Kyiv")
-BASE = "https://kyivshchyna.info"
-MAIN_URL = BASE + "/hrafik-vidkliuchen-svitla-kyivska-oblast/"
-UA = "syaivo-scraper/1.0 (+https://github.com/KopchukKateryna/dtek-scraper)"
-MONTHS = ("січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня",
-          "вересня", "жовтня", "листопада", "грудня")
-SLUGS = ("sichnia", "liutoho", "bereznia", "kvitnia", "travnia", "chervnia", "lypnia", "serpnia",
-         "veresnia", "zhovtnia", "lystopada", "hrudnia")
-T = r"(\d{1,2}):(\d{2})"
+URL = "https://raw.githubusercontent.com/uapowerguardkit/outage-data-ua/main/data/kyiv-region.json"
+UA = "syaivo-scraper/1.0"
+PARTS = {
+    "yes": None,
+    "no": (0, 60, "off"), "first": (0, 30, "off"), "second": (30, 60, "off"),
+    "maybe": (0, 60, "maybe"), "mfirst": (0, 30, "maybe"), "msecond": (30, 60, "maybe"),
+}
 
 
 def _get(url):
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "uk"})
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=20) as r:
-        return r.read().decode("utf-8", "replace")
+        return r.read().decode("utf-8")
 
 
-def _text(page):
-    page = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", page)
-    return " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", page)).split())
-
-
-def _ranges(chunk, pattern):
+def _intervals(slots):
+    """24 години -> [[від, до, стан]]; None, якщо годин бракує чи позначка незнайома (краще нічого, ніж хибне)."""
     out = []
-    for m in re.finditer(pattern, chunk):
-        a, b = int(m[1]) * 60 + int(m[2]), int(m[3]) * 60 + int(m[4])
-        if not 0 <= a < b <= 1440:
-            return None  # незрозумілі години — краще нічого, ніж хибне
-        out.append([a, b, "off"])
-    ok = all(out[i][1] <= out[i + 1][0] for i in range(len(out) - 1))
-    return out if out and ok else None
+    for h in range(24):
+        status = slots.get(str(h + 1))
+        if status not in PARTS:
+            return None
+        part = PARTS[status]
+        if part is None:
+            continue
+        a, b, state = h * 60 + part[0], h * 60 + part[1], part[2]
+        if out and out[-1][1] == a and out[-1][2] == state:
+            out[-1][1] = b
+        else:
+            out.append([a, b, state])
+    return out
 
 
-def parse_main(page, day, groups):
-    """Загальна сторінка: таблиця саме «сьогодні, <день> <місяць>»; вкладку «завтра» відрізаємо."""
-    t = _text(page)
-    head = f"Погодинний графік відключень, сьогодні, {day.day} {MONTHS[day.month - 1]} "
-    i = t.find(head)
-    if i < 0:
-        return {}
-    t = t[i + len(head):]
-    t = re.split(r"Погодинний графік відключень, завтра|Ми перевірили", t, maxsplit=1)[0]
-    res = {}
+def parse(data, now, groups):
+    day = now.date()
+    if (data.get("meta") or {}).get("emergency"):
+        return None  # екстрені відключення: графіки не діють
+    slots = None
+    for ts, value in ((data.get("fact") or {}).get("data") or {}).items():
+        if datetime.fromtimestamp(int(ts), TZ).date() == day:
+            slots = value
+    if not slots:
+        return None
+    got = {}
     for g in groups:
-        m = re.search(rf"Черга {re.escape(g)} [\d,]+ год без світла без світла: ((?:{T}–{T} ?)+)", t)
-        iv = _ranges(m[1], rf"{T}–{T}") if m else None
+        iv = _intervals(slots.get("GPV" + g) or {})
         if iv:
-            res[g] = iv
-    return res
-
-
-def parse_day(page, day, groups):
-    """Новина дня -> (черги, час оновлення, чи діють екстрені в нашому районі)."""
-    t = _text(page)
-    if f"на {day.day} {MONTHS[day.month - 1]}" not in t:
-        return {}, None, False
-    res = {}
-    for g in groups:
-        m = re.search(rf"Черга {re.escape(g)} ?: ((?:з {T} до {T},? ?)+)", t)
-        iv = _ranges(m[1], rf"з {T} до {T}") if m else None
-        if iv:
-            res[g] = iv
-    u = re.search(r"ДТЕК оновлював графік на [^.]{0,60}востаннє – о (\d{2}:\d{2})", t) or \
-        re.search(r"ДТЕК оновив графік на [^.]{0,30}? о (\d{2}:\d{2})", t)
-    em = any(("бучанськ" in s or "всій області" in s) and "зараз" in s and "діють екстрені" in s
-             for s in re.split(r"(?<=[.!?])\s+", t.lower()))
-    return res, (u[1] if u else None), em
+            got[g] = iv
+    if not got:
+        return None
+    updated = None
+    try:
+        at = datetime.fromisoformat(data["lastUpdated"].replace("Z", "+00:00")).astimezone(TZ)
+        updated = at.strftime("%H:%M") if at.date() == day else None
+    except (KeyError, ValueError, AttributeError):
+        pass
+    return {"day": day.isoformat(), "groups": got, "updated": updated, "emergency": False, "at": now.isoformat()}
 
 
 def fetch_backup(groups, now=None, get=_get):
-    """-> {day, groups: {черга: [[від, до, 'off']]}, updated, emergency, at (коли перевірили)} або None."""
-    day = (now or datetime.now(TZ)).date()
-    main, news, updated, emergency = {}, {}, None, False
-    try:
-        main = parse_main(get(MAIN_URL), day, groups)
-    except Exception as e:  # noqa: BLE001
-        print("Київщина Інфо, загальна сторінка:", type(e).__name__, e, file=sys.stderr)
-    try:
-        url = f"{BASE}/hrafik-vidkliuchen-svitla-kyivshchyna-{day.day}-{SLUGS[day.month - 1]}-{day.year}/"
-        news, updated, emergency = parse_day(get(url), day, groups)
-    except Exception as e:  # noqa: BLE001  (новина виходить близько 9-ї — до того її немає)
-        print("Київщина Інфо, новина дня:", type(e).__name__, e, file=sys.stderr)
-    got = {**news, **main}
-    if not got and not emergency:
-        return None
-    return {"day": day.isoformat(), "groups": got, "updated": updated, "emergency": emergency,
-            "at": datetime.now(TZ).isoformat()}
+    """-> {day, groups: {черга: [[від, до, стан]]}, updated, emergency, at (коли перевірили)} або None."""
+    now = now or datetime.now(TZ)
+    res = parse(json.loads(get(URL)), now, groups)
+    if res is None:
+        print("Резервний графік: на сьогодні немає", file=sys.stderr)
+    return res

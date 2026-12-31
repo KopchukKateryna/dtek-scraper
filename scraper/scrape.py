@@ -377,9 +377,9 @@ async def main() -> None:
         # графіка від ДТЕК немає — дивимося запасне джерело (лише сьогодні)
         try:
             payload["backup"] = await asyncio.to_thread(fetch_backup, [GROUP])
-            print("Київщина Інфо:", json.dumps(payload["backup"], ensure_ascii=False))
+            print("Резервний графік:", json.dumps(payload["backup"], ensure_ascii=False))
         except Exception as e:  # noqa: BLE001
-            print("Київщина Інфо не прочитано:", type(e).__name__, e, file=sys.stderr)
+            print("Резервний графік не прочитано:", type(e).__name__, e, file=sys.stderr)
     try:
         post(payload)
         if payload.get("days"):
