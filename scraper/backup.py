@@ -45,8 +45,8 @@ def _intervals(slots):
 
 def parse(data, now, groups):
     day = now.date()
-    if (data.get("meta") or {}).get("emergency"):
-        return None  # екстрені відключення: графіки не діють
+    # екстрені відключення: графік лишається орієнтиром, сторінка показує його з попередженням
+    emergency = bool((data.get("meta") or {}).get("emergency"))
     slots = None
     for ts, value in ((data.get("fact") or {}).get("data") or {}).items():
         if datetime.fromtimestamp(int(ts), TZ).date() == day:
@@ -66,7 +66,7 @@ def parse(data, now, groups):
         updated = at.strftime("%H:%M") if at.date() == day else None
     except (KeyError, ValueError, AttributeError):
         pass
-    return {"day": day.isoformat(), "groups": got, "updated": updated, "emergency": False, "at": now.isoformat()}
+    return {"day": day.isoformat(), "groups": got, "updated": updated, "emergency": emergency, "at": now.isoformat()}
 
 
 def fetch_backup(groups, now=None, get=_get):
